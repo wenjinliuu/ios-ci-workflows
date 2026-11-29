@@ -145,6 +145,7 @@ jobs:
       EXPECTED_TEAM_ID: ${{ fromJSON(needs.config.outputs.config).testflight.expected_team_id }}
       ENTITLEMENTS_PATH: ${{ fromJSON(needs.config.outputs.config).testflight.entitlements_path }}
       ENTITLEMENT_MODE: ${{ fromJSON(needs.config.outputs.config).testflight.entitlement_mode }}
+      EXTENSION_ENTITLEMENTS: ${{ toJSON(fromJSON(needs.config.outputs.config).testflight.extension_entitlements) }}
       ICLOUD_CONTAINER: ${{ fromJSON(needs.config.outputs.config).testflight.icloud_container }}
       ENABLE_ICLOUD: ${{ needs.verify.outputs.icloud }}
       TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -218,12 +219,31 @@ jobs:
           fi
           echo "version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist")" >> "$GITHUB_OUTPUT"
       - name: Embed entitlements into unsigned archive
-        if: ${{ !inputs.dry_run && fromJSON(needs.config.outputs.config).testflight.entitlement_mode != 'none' }}
+        if: ${{ !inputs.dry_run && (fromJSON(needs.config.outputs.config).testflight.entitlement_mode != 'none' || toJSON(fromJSON(needs.config.outputs.config).testflight.extension_entitlements) != '{}') }}
         continue-on-error: ${{ fromJSON(needs.config.outputs.config).testflight.entitlement_mode == 'best-effort' }}
         run: |
           set -euo pipefail
-          if [ "$ENTITLEMENT_MODE" = "icloud-verified" ] && [ "$ENABLE_ICLOUD" != true ]; then exit 0; fi
           APP_PATH=$(find "build/${SCHEME}.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' -type d -print -quit)
+          python3 - "$APP_PATH" "$EXTENSION_ENTITLEMENTS" <<'PY'
+          import json, os, subprocess, sys
+          app_path, raw = sys.argv[1], sys.argv[2]
+          mapping = json.loads(raw or "{}")
+          for appex_name, ent_path in mapping.items():
+              appex_path = os.path.join(app_path, "PlugIns", appex_name)
+              if not os.path.isdir(appex_path):
+                  raise SystemExit(f"::error::Embedded extension not found in archive: {appex_path}")
+              if not os.path.isfile(ent_path):
+                  raise SystemExit(f"::error::Extension entitlements file not found: {ent_path}")
+              print(f"Embedding entitlements {ent_path} into {appex_path}")
+              subprocess.check_call([
+                  "codesign", "--force", "--sign", "-",
+                  "--entitlements", ent_path,
+                  "--generate-entitlement-der",
+                  appex_path,
+              ])
+          PY
+          if [ "$ENTITLEMENT_MODE" = "none" ]; then exit 0; fi
+          if [ "$ENTITLEMENT_MODE" = "icloud-verified" ] && [ "$ENABLE_ICLOUD" != true ]; then exit 0; fi
           test -f "$ENTITLEMENTS_PATH"
           if [ -n "$ICLOUD_CONTAINER" ]; then grep -q "$ICLOUD_CONTAINER" "$ENTITLEMENTS_PATH"; fi
           codesign --force --sign - --entitlements "$ENTITLEMENTS_PATH" --generate-entitlement-der "$APP_PATH"
@@ -287,6 +307,17 @@ jobs:
           else
             echo 'Binary has no iCloud ubiquity entitlement'
           fi
+          for APPEX in "$APP/PlugIns"/*.appex; do
+            [ -d "$APPEX" ] || continue
+            NAME=$(basename "$APPEX" .appex)
+            echo "=== ${NAME}.appex entitlements ==="
+            codesign -d --entitlements :- --xml "$APPEX" 2>/dev/null \
+              | plutil -convert xml1 -o - - | tee "build/entitlements-${NAME}.txt"
+            if [ -f "$APPEX/embedded.mobileprovision" ]; then
+              security cms -D -i "$APPEX/embedded.mobileprovision" 2>/dev/null \
+                | plutil -extract Entitlements xml1 -o - - | tee "build/profile-entitlements-${NAME}.txt"
+            fi
+          done
       - name: Upload entitlement report
         if: ${{ always() && fromJSON(needs.config.outputs.config).testflight.inspect_icloud }}
         uses: actions/upload-artifact@v7
@@ -295,6 +326,8 @@ jobs:
           path: |
             ${{ fromJSON(needs.config.outputs.config).workdir }}/build/entitlements.txt
             ${{ fromJSON(needs.config.outputs.config).workdir }}/build/profile-entitlements.txt
+            ${{ fromJSON(needs.config.outputs.config).workdir }}/build/entitlements-*.txt
+            ${{ fromJSON(needs.config.outputs.config).workdir }}/build/profile-entitlements-*.txt
           if-no-files-found: ignore
       - name: Upload dSYMs
         if: always()

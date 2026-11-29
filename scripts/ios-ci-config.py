@@ -53,6 +53,7 @@ DEFAULTS = {
     "testflight": {
         "entitlements_path": "",
         "entitlement_mode": "none",
+        "extension_entitlements": {},
         "icloud_container": "",
         "expected_team_id": "",
         "artifact_prefix": "",
@@ -76,7 +77,8 @@ def merge(defaults: dict, values: dict, where: str) -> dict:
         if isinstance(default, dict):
             if not isinstance(value, dict):
                 fail(f"{where}{key} 应该是一组键值")
-            value = merge(default, value, f"{where}{key}.")
+            if default:
+                value = merge(default, value, f"{where}{key}.")
         elif value is None and key in values:
             value = default
         merged[key] = value
@@ -125,6 +127,11 @@ def main() -> None:
         fail("testflight.entitlement_mode 不是 none 时要写 entitlements_path")
     if mode == "icloud-verified" and not config["testflight"]["icloud_container"]:
         fail("testflight.entitlement_mode 为 icloud-verified 时要写 icloud_container")
+    for appex, ent_path in config["testflight"]["extension_entitlements"].items():
+        if not isinstance(appex, str) or not appex.endswith(".appex") or "/" in appex or "\\" in appex:
+            fail(f"testflight.extension_entitlements 的键必须是扩展包名（如 Foo.appex），收到：{appex!r}")
+        if not isinstance(ent_path, str) or not ent_path.strip():
+            fail(f"testflight.extension_entitlements.{appex} 必须写 entitlements 文件路径")
 
     encoded = json.dumps(config, ensure_ascii=False, separators=(",", ":"))
     print(json.dumps(config, ensure_ascii=False, indent=2))

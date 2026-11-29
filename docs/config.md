@@ -71,6 +71,7 @@ App 仓库根目录的 `.ios-ci.yml` 保存 App 的全部设置，所有工作�
 | --- | --- | --- |
 | `entitlement_mode` | `none` | `none` 不嵌入；`required` 必须嵌入成功；`best-effort` 失败不阻塞；`icloud-verified` 只有 App ID 确实勾选了 iCloud 容器时才嵌入 |
 | `entitlements_path` | `''` | entitlements 文件，相对 `workdir`；`entitlement_mode` 不是 `none` 时必填 |
+| `extension_entitlements` | `{}` | 内嵌扩展的 entitlements 映射（`扩展名.appex: 路径`，相对 `workdir`），无签名归档后会在主 App 之前补签，防止导出重签时扩展丢失 App Group 等权限 |
 | `icloud_container` | `''` | 如 `iCloud.com.example.app`；`icloud-verified` 时必填 |
 | `expected_team_id` | `''` | 填了会核对 `APPLE_TEAM_ID`，防止传错团队 |
 | `artifact_prefix` | `''` | dSYM 产物名前缀 |

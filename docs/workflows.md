@@ -154,6 +154,7 @@ Secrets：`AGENT_PREVIEW_PASSWORD`（必填，≥12 位）、`AGENT_PREVIEW_TUNN
 | --- | --- | --- |
 | `lookup_only` | `false` | 只列出团队下全部 Bundle ID 与 App（名称、SKU、能力、iCloud 容器），不打包 |
 | `dry_run` | `false` | 跑测试门槛并打包，但不签名不上传 |
+| `fast_ship` | `false` | 单机快发通道：复用已通过的 `fast` 或在同一台 macOS 机上先跑完快线单测后直接归档上传，省掉第二次排队和重 UI 测试；推送 `v*` 标签正式提审时保持 `false` 强制走全量测试 |
 | `marketing_version` | `''` | 版本号，如 `1.2` / `1.2.3` |
 | `build_number` | `''` | 自定义 build number（纯数字） |
 | `config` | `.ios-ci.yml` | 配置文件路径 |

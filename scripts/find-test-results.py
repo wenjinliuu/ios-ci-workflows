@@ -51,12 +51,21 @@ def pull_request_heads(sha: str) -> list[str]:
     return [pull["head"]["sha"] for pull in pulls if pull.get("merged_at") and pull["head"]["sha"] != sha]
 
 
-def decide(sha: str) -> tuple[bool, list[str]]:
+def decide(sha: str, *, fast_ship: bool = False) -> tuple[bool, list[str]]:
     notes = []
     here = passed_suites(sha)
     for suite in ("full", "default"):
         if suite in here:
             return True, [f"{sha[:7]} 已通过全部测试：{here[suite]}"]
+    if fast_ship:
+        if "fast" in here:
+            return True, [f"{sha[:7]} 已通过快线测试（fast_ship 复用）：{here['fast']}"]
+        for head in pull_request_heads(sha):
+            there = passed_suites(head)
+            for suite in ("fast", "full", "default"):
+                if suite in there:
+                    return True, [f"{suite}（PR 的最后一个提交 {head[:7]}，fast_ship 复用）：{there[suite]}"]
+        return False, [f"{sha[:7]} 还没有成功的 fast/full 测试；将在发版机现场跑完快线测试后直接打包"]
     if "ui" not in here:
         return False, [f"{sha[:7]} 没有成功的 ui 运行"]
     notes.append(f"ui：{here['ui']}")
@@ -72,11 +81,17 @@ def decide(sha: str) -> tuple[bool, list[str]]:
 
 def main() -> int:
     sha = os.environ["SHA"]
+    fast_ship = os.environ.get("FAST_SHIP", "").lower() == "true"
     try:
-        reuse, notes = decide(sha)
+        reuse, notes = decide(sha, fast_ship=fast_ship)
     except (urllib.error.URLError, KeyError, ValueError) as error:
         reuse, notes = False, [f"查询已有结果失败（{error}）；入口文件要给 actions: read 和 pull-requests: read"]
-    verdict = "复用已有结果，跳过重复测试" if reuse else "现场跑一次全部测试"
+    if reuse:
+        verdict = "复用已有结果，跳过重复测试"
+    elif fast_ship:
+        verdict = "单机快发：将在发版机现场跑快线测试后直接打包"
+    else:
+        verdict = "现场跑一次全部测试"
     lines = [f"### 测试门槛：{verdict}", ""] + [f"- {note}" for note in notes]
     print("\n".join(lines))
     if os.environ.get("GITHUB_STEP_SUMMARY"):

@@ -20,10 +20,12 @@ toolchain:
 
 build_test:
   test_plan: ''                     # 只用一份 .xctestplan 时填它的名字
-  # 快线与慢线：两份都写了，PR 跑快线、合并到 main 跑慢线（只跑 UI 测试），发版复用两者的结果
+  # 快线与慢线：两份都写了，PR/分支跑快线，推送到 main 按 push_default_branch_suite 选（默认 ui，直推 main 可改 fast）
   fast_test_plan: ''                # 如 Fast：逻辑 + 迁移 + 快照，不含 UI 测试
   full_test_plan: ''                # 如 Full：全部测试
+  screenshots_test_plan: ''         # 可选，如 StoreScreenshots：商店宣传图等重型截图，仅手动 suite=screenshots 跑
   ui_test_target: ''                # 如 MyAppUITests：关键流程 + 无障碍审计
+  push_default_branch_suite: ui     # 推到 main 时默认跑 ui（PR 工作流）或 fast（单人/AI 直推 main）
   accessibility_audit: warn         # 无障碍审计先只警告；问题清干净后改成 fail
   commit_recorded_snapshots: true   # 录制快照后由 CI 提交回分支（入口文件要给 contents: write）
 

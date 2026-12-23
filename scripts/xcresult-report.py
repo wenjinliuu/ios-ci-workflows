@@ -29,6 +29,7 @@ SUITE_LABELS = {
     "fast": "快线（逻辑 + 迁移 + 快照）",
     "ui": "慢线（UI 关键流程 + 无障碍审计）",
     "full": "全部测试",
+    "screenshots": "截图 / 宣传图",
     "default": "scheme 的全部测试",
 }
 

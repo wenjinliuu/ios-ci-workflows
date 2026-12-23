@@ -5,9 +5,11 @@
 - fast：快线，build_test.fast_test_plan（逻辑 + 迁移 + 快照，不含 UI 测试）
 - ui：慢线，只跑 build_test.ui_test_target（UI 关键流程 + 无障碍审计）
 - full：全部，build_test.full_test_plan
+- screenshots：截图/宣传图专用，build_test.screenshots_test_plan（仅手动触发）
 - default：没配两份计划时的老行为，跑 build_test.test_plan 或 scheme 的全部测试
 
-没指定 suite 时：配了两份计划就按触发方式选，推送到默认分支跑 ui，其余（PR、分支推送、手动）跑 fast；
+没指定 suite 时：配了两份计划就按触发方式选，推送到默认分支按 build_test.push_default_branch_suite
+（默认 ui，直推 main 的仓库可设为 fast），其余（PR、分支推送、手动）跑 fast；
 没配就是 default，已有的调用方行为不变。
 """
 import json
@@ -23,16 +25,18 @@ def fail(message: str) -> None:
 def resolve(build_test: dict, requested: str, event: str, ref: str, default_branch: str) -> dict:
     fast = build_test.get("fast_test_plan") or ""
     full = build_test.get("full_test_plan") or ""
+    screenshots = build_test.get("screenshots_test_plan") or ""
     ui_target = build_test.get("ui_test_target") or ""
     legacy_plan = build_test.get("test_plan") or ""
+    default_branch_suite = build_test.get("push_default_branch_suite") or "ui"
 
     requested = requested.strip()
-    if requested not in ("", "fast", "full", "ui"):
-        fail(f"suite 只能是 fast、full 或 ui，收到的是 {requested}")
+    if requested not in ("", "fast", "full", "ui", "screenshots"):
+        fail(f"suite 只能是 fast、full、ui 或 screenshots，收到的是 {requested}")
     if requested:
         suite = requested
     elif fast and full:
-        suite = "ui" if event == "push" and ref == f"refs/heads/{default_branch}" else "fast"
+        suite = default_branch_suite if event == "push" and ref == f"refs/heads/{default_branch}" else "fast"
     else:
         suite = "default"
 
@@ -48,6 +52,10 @@ def resolve(build_test: dict, requested: str, event: str, ref: str, default_bran
         only_testing = ui_target
     elif suite == "full":
         plan = full or legacy_plan
+    elif suite == "screenshots":
+        if not screenshots:
+            fail(".ios-ci.yml 的 build_test.screenshots_test_plan 没写，跑不了截图计划")
+        plan = screenshots
     else:
         plan = legacy_plan
     return {"suite": suite, "plan": plan, "only_testing": only_testing}

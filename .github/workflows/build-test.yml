@@ -19,9 +19,9 @@ on:
         default: false
       suite:
         description: >-
-          fast (logic, migration, snapshots), ui (UI flows and accessibility audit) or full. Empty picks by trigger when
-          build_test.fast_test_plan and full_test_plan are set (push to the default branch → ui, anything else → fast);
-          without them every run keeps the old behaviour and runs the whole scheme or build_test.test_plan.
+          fast (logic, migration, snapshots), ui (UI flows and accessibility audit), full, or screenshots. Empty picks
+          by trigger when build_test.fast_test_plan and full_test_plan are set (push to default branch uses
+          build_test.push_default_branch_suite, default ui; anything else uses fast).
         type: string
         default: ''
 

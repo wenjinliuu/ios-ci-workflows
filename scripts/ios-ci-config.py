@@ -41,7 +41,9 @@ DEFAULTS = {
         # 快线 / 慢线：两份测试计划都写了，Build & Test 才按触发方式自动选范围（见 docs/config.md）
         "fast_test_plan": "",
         "full_test_plan": "",
+        "screenshots_test_plan": "",
         "ui_test_target": "",
+        "push_default_branch_suite": "ui",
         "accessibility_audit": "warn",
         "accessibility_test_pattern": "(?i)accessibility",
         "commit_recorded_snapshots": False,
@@ -118,6 +120,8 @@ def main() -> None:
         if "ios" not in overrides:
             toolchain["ios"] = "26.4"
     toolchain["runner"] = "xcode-27" if toolchain["xcode"].startswith("27.") else "macos-26"
+    if config["build_test"]["push_default_branch_suite"] not in ("fast", "ui", "full"):
+        fail("build_test.push_default_branch_suite 只能是 fast、ui 或 full")
     if config["build_test"]["accessibility_audit"] not in ("warn", "fail"):
         fail("build_test.accessibility_audit 只能是 warn 或 fail")
     mode = config["testflight"]["entitlement_mode"]

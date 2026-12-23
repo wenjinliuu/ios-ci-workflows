@@ -13,6 +13,10 @@ on:
         description: 跑测试并打包，但不签名不上传
         type: boolean
         default: false
+      fast_ship:
+        description: 单机快发自测包（只跑快线单测并同机打包上传；正式发版推 v* 标签会自动关闭）
+        type: boolean
+        default: true
       marketing_version:
         description: 版本号（留空用工程里的）
         type: string
@@ -38,6 +42,7 @@ jobs:
     with:
       lookup_only: ${{ inputs.lookup_only || false }}
       dry_run: ${{ inputs.dry_run || false }}
+      fast_ship: ${{ inputs.fast_ship || false }}
       marketing_version: ${{ inputs.marketing_version || '' }}
       build_number: ${{ inputs.build_number || '' }}
     secrets:

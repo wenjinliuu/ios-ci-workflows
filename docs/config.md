@@ -36,7 +36,9 @@ App 仓库根目录的 `.ios-ci.yml` 保存 App 的全部设置，所有工作�
 | `test_plan` | `''` | `.xctestplan` 名；空则跑 scheme 默认的测试。没配下面两份计划时用它 |
 | `fast_test_plan` | `''` | 快线的测试计划（逻辑 + 迁移 + 快照，不含 UI 测试） |
 | `full_test_plan` | `''` | 全部测试的计划；慢线也在它里面挑 UI 测试 target 跑 |
+| `screenshots_test_plan` | `''` | 可选，商店宣传图/独立视觉截图测试计划，仅手动选 `suite: screenshots` 时跑 |
 | `ui_test_target` | `''` | UI 测试 target 名（关键流程 + 无障碍审计），慢线只跑它 |
+| `push_default_branch_suite` | `ui` | 推送到默认分支（main）时自动跑的范围：`ui`（PR 合并流，默认）、`fast`（单人/AI 直推 main）或 `full` |
 | `accessibility_audit` | `warn` | `warn` 只警告；`fail` 让无障碍问题阻断 CI |
 | `accessibility_test_pattern` | `(?i)accessibility` | 匹配测试名或失败信息的正则，命中的失败算无障碍问题（审计写在关键流程里时，失败信息以 “Accessibility audit” 开头） |
 | `commit_recorded_snapshots` | `false` | 录制快照后由 CI 把参考图提交回运行的分支；入口文件要给 `contents: write` |

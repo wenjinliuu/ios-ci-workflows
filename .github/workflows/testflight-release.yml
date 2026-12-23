@@ -148,6 +148,7 @@ jobs:
       EXTENSION_ENTITLEMENTS: ${{ toJSON(fromJSON(needs.config.outputs.config).testflight.extension_entitlements) }}
       ICLOUD_CONTAINER: ${{ fromJSON(needs.config.outputs.config).testflight.icloud_container }}
       ENABLE_ICLOUD: ${{ needs.verify.outputs.icloud }}
+      SPM_CACHE: ${{ github.workspace }}/.ios-ci-spm-cache
       TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
       ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
@@ -162,6 +163,13 @@ jobs:
           ref: ${{ job.workflow_sha }}
           path: .ci-workflows
           persist-credentials: false
+      - name: Cache Swift packages
+        id: spm-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/.ios-ci-spm-cache
+          key: spm-v2-${{ runner.os }}-xcode${{ fromJSON(needs.config.outputs.config).toolchain.xcode }}-${{ hashFiles('**/Package.resolved', '**/project.yml', '**/Package.swift') }}
+          restore-keys: spm-v2-${{ runner.os }}-xcode${{ fromJSON(needs.config.outputs.config).toolchain.xcode }}-
       - name: Prepare Xcode and project
         env:
           APP_RUNTIME_API_KEY: ${{ secrets.APP_RUNTIME_API_KEY }}
@@ -169,6 +177,12 @@ jobs:
         with:
           config: ${{ needs.config.outputs.config }}
           development_team: ${{ secrets.APPLE_TEAM_ID }}
+      - name: Prepare Swift package cache
+        id: spm
+        env:
+          SPM_CACHE_HIT: ${{ steps.spm-cache.outputs.cache-hit }}
+          SPM_MANIFEST_HASH: ${{ hashFiles('**/Package.resolved', '**/project.yml', '**/Package.swift') }}
+        run: python3 "$GITHUB_WORKSPACE/.ci-workflows/scripts/spm-cache.py" prepare
       - name: Install App Store Connect API key
         if: ${{ !inputs.dry_run }}
         env:
@@ -196,16 +210,44 @@ jobs:
         env:
           REQUESTED_VERSION: ${{ inputs.marketing_version }}
           BUILD_NUMBER: ${{ steps.version.outputs.number }}
+          SPM_SOURCE_PACKAGES: ${{ steps.spm.outputs.source_packages }}
+          SPM_OFFLINE: ${{ steps.spm.outputs.offline }}
         run: |
           set -euo pipefail
           mkdir -p build
           flags=("CURRENT_PROJECT_VERSION=$BUILD_NUMBER")
           if [ -n "$REQUESTED_VERSION" ]; then flags+=("MARKETING_VERSION=$REQUESTED_VERSION"); fi
+          spm_args=(-clonedSourcePackagesDirPath "$SPM_SOURCE_PACKAGES")
+          if [ "$SPM_OFFLINE" = true ]; then
+            spm_args+=(-onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution)
+          fi
+          set +e
           xcodebuild archive -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
             -destination 'generic/platform=iOS' -archivePath "build/${SCHEME}.xcarchive" \
+            "${spm_args[@]}" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
             DEVELOPMENT_TEAM="$TEAM_ID" "${flags[@]}" \
             2>&1 | tee build/release-archive.log
+          archive_exit=${PIPESTATUS[0]}
+          if [ "$archive_exit" -ne 0 ] && [ "$SPM_OFFLINE" = true ] \
+            && grep -Eiq 'automatic package resolution|missing package product|resolve package' build/release-archive.log; then
+            echo '::notice::Offline SPM cache did not satisfy package graph; retrying archive with automatic package resolution'
+            spm_args=(-clonedSourcePackagesDirPath "$SPM_SOURCE_PACKAGES")
+            xcodebuild archive -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
+              -destination 'generic/platform=iOS' -archivePath "build/${SCHEME}.xcarchive" \
+              "${spm_args[@]}" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
+              DEVELOPMENT_TEAM="$TEAM_ID" "${flags[@]}" \
+              2>&1 | tee build/release-archive.log
+            archive_exit=${PIPESTATUS[0]}
+          fi
+          set -e
+          if [ "$archive_exit" -eq 0 ]; then
+            python3 "$GITHUB_WORKSPACE/.ci-workflows/scripts/spm-cache.py" finalize --clean-if-empty || true
+          else
+            python3 "$GITHUB_WORKSPACE/.ci-workflows/scripts/spm-cache.py" finalize || true
+          fi
+          exit "$archive_exit"
       - name: Verify archived app and embedded icon
         id: archived
         run: |
@@ -249,7 +291,13 @@ jobs:
           codesign --force --sign - --entitlements "$ENTITLEMENTS_PATH" --generate-entitlement-der "$APP_PATH"
       - name: Write export options
         if: ${{ !inputs.dry_run }}
+        env:
+          INSPECT_ICLOUD: ${{ fromJSON(needs.config.outputs.config).testflight.inspect_icloud }}
         run: |
+          # When inspect_icloud is enabled, export the signed IPA once, inspect it locally, then upload via altool
+          # instead of running a second full xcodebuild -exportArchive.
+          DEST=upload
+          if [ "$INSPECT_ICLOUD" = true ]; then DEST=export; fi
           cat > build/ExportOptions.plist <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -258,10 +306,10 @@ jobs:
           <key>teamID</key><string>${TEAM_ID}</string>
           <key>signingStyle</key><string>automatic</string>
           <key>uploadSymbols</key><true/>
-          <key>destination</key><string>upload</string>
+          <key>destination</key><string>${DEST}</string>
           </dict></plist>
           PLIST
-      - name: Export, sign and upload to TestFlight
+      - name: Export and sign archive (uploads directly unless inspecting entitlements)
         if: ${{ !inputs.dry_run }}
         run: |
           set -euo pipefail
@@ -272,31 +320,15 @@ jobs:
             -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" \
             2>&1 | tee build/release-export.log
       - name: Inspect exported iCloud entitlements (informational)
-        if: ${{ always() && fromJSON(needs.config.outputs.config).testflight.inspect_icloud && !inputs.dry_run }}
+        if: ${{ !inputs.dry_run && fromJSON(needs.config.outputs.config).testflight.inspect_icloud }}
         continue-on-error: true
         run: |
           set +e
-          cat > build/ExportOptionsLocal.plist <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-          <key>method</key><string>app-store-connect</string>
-          <key>teamID</key><string>${TEAM_ID}</string>
-          <key>signingStyle</key><string>automatic</string>
-          <key>uploadSymbols</key><false/>
-          </dict></plist>
-          PLIST
-          xcodebuild -exportArchive -archivePath "build/${SCHEME}.xcarchive" \
-            -exportOptionsPlist build/ExportOptionsLocal.plist -exportPath build/inspect \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath ~/.appstoreconnect/private_keys/AuthKey_${KEY_ID}.p8 \
-            -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID" \
-            > build/inspect-export.log 2>&1 || exit 0
-          IPA=$(find build/inspect -maxdepth 2 -name '*.ipa' -print -quit)
+          IPA=$(find build/export -maxdepth 2 -name '*.ipa' -print -quit)
           test -n "$IPA" || exit 0
           mkdir -p build/unzipped
           unzip -q "$IPA" -d build/unzipped
-          APP=$(find build/unzipped/Payload -maxdepth 1 -name '*.app' -print -quit)
+          APP=$(find build/unzipped/Payload -maxdepth 1 -name '*.app' -type d -print -quit)
           test -n "$APP" || exit 0
           codesign -d --entitlements :- --xml "$APP" 2>/dev/null \
             | plutil -convert xml1 -o - - | tee build/entitlements.txt
@@ -318,6 +350,16 @@ jobs:
                 | plutil -extract Entitlements xml1 -o - - | tee "build/profile-entitlements-${NAME}.txt"
             fi
           done
+      - name: Upload exported IPA to TestFlight
+        if: ${{ !inputs.dry_run && fromJSON(needs.config.outputs.config).testflight.inspect_icloud }}
+        run: |
+          set -euo pipefail
+          IPA=$(find build/export -maxdepth 2 -name '*.ipa' -print -quit)
+          test -n "$IPA" || { echo '::error::Exported IPA not found in build/export'; exit 1; }
+          API_PRIVATE_KEYS_DIR="$HOME/.appstoreconnect/private_keys" \
+            xcrun altool --upload-app --type ios --file "$IPA" \
+            --apiKey "$KEY_ID" --apiIssuer "$ISSUER_ID" \
+            2>&1 | tee build/release-upload.log
       - name: Upload entitlement report
         if: ${{ always() && fromJSON(needs.config.outputs.config).testflight.inspect_icloud }}
         uses: actions/upload-artifact@v7
@@ -341,8 +383,9 @@ jobs:
         run: rm -f ~/.appstoreconnect/private_keys/AuthKey_*.p8
   acceptance:
     # Opens a device checklist issue for the build that was just uploaded.
+    # always() prevents GitHub Actions from skipping this job when the upstream test job was skipped by gate.
     needs: [config, release]
-    if: ${{ fromJSON(needs.config.outputs.config).testflight.acceptance_issue && !inputs.dry_run && needs.release.result == 'success' }}
+    if: ${{ always() && !cancelled() && fromJSON(needs.config.outputs.config).testflight.acceptance_issue && !inputs.dry_run && needs.release.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

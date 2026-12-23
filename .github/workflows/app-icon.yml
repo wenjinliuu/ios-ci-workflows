@@ -26,12 +26,12 @@ jobs:
           test -n "${{ job.workflow_repository }}" && test -n "${{ job.workflow_sha }}" || {
             echo '::error::This runner does not report job.workflow_repository / job.workflow_sha'; exit 1; }
           echo "ios-ci-workflows ${{ job.workflow_repository }}@${{ job.workflow_sha }}"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: ${{ inputs.config }}
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -57,31 +57,74 @@ jobs:
       PROJECT: ${{ fromJSON(needs.config.outputs.config).project }}
       SCHEME: ${{ fromJSON(needs.config.outputs.config).scheme }}
       ICON_PATH: ${{ fromJSON(needs.config.outputs.config).icon_path }}
+      SPM_CACHE: ${{ github.workspace }}/.ios-ci-spm-cache
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Fetch ios-ci-workflows
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .ci-workflows
           persist-credentials: false
+      - name: Cache Swift packages
+        id: spm-cache
+        uses: actions/cache@v6
+        with:
+          path: ${{ github.workspace }}/.ios-ci-spm-cache
+          key: spm-v2-${{ runner.os }}-xcode${{ fromJSON(needs.config.outputs.config).toolchain.xcode }}-${{ hashFiles('**/Package.resolved', '**/project.yml', '**/Package.swift') }}
+          restore-keys: spm-v2-${{ runner.os }}-xcode${{ fromJSON(needs.config.outputs.config).toolchain.xcode }}-
       - name: Prepare Xcode and project
         uses: ./.ci-workflows/.github/actions/prepare
         with:
           config: ${{ needs.config.outputs.config }}
+      - name: Prepare Swift package cache
+        id: spm
+        env:
+          SPM_CACHE_HIT: ${{ steps.spm-cache.outputs.cache-hit }}
+          SPM_MANIFEST_HASH: ${{ hashFiles('**/Package.resolved', '**/project.yml', '**/Package.swift') }}
+        run: python3 "$GITHUB_WORKSPACE/.ci-workflows/scripts/spm-cache.py" prepare
       - name: Validate icon in unsigned archive
+        env:
+          SPM_SOURCE_PACKAGES: ${{ steps.spm.outputs.source_packages }}
+          SPM_OFFLINE: ${{ steps.spm.outputs.offline }}
         run: |
           set -euo pipefail
           test -f "$ICON_PATH/icon.json"
           mkdir -p build/app-icon
+          spm_args=(-clonedSourcePackagesDirPath "$SPM_SOURCE_PACKAGES")
+          if [ "$SPM_OFFLINE" = true ]; then
+            spm_args+=(-onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution)
+          fi
+          set +e
           xcodebuild archive -project "$PROJECT" -scheme "$SCHEME" \
             -configuration Release -destination 'generic/platform=iOS' \
             -archivePath "build/app-icon/${SCHEME}.xcarchive" \
+            "${spm_args[@]}" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
             2>&1 | tee build/app-icon/native-build.log
+          archive_exit=${PIPESTATUS[0]}
+          if [ "$archive_exit" -ne 0 ] && [ "$SPM_OFFLINE" = true ] \
+            && grep -Eiq 'automatic package resolution|missing package product|resolve package' build/app-icon/native-build.log; then
+            echo '::notice::Offline SPM cache did not satisfy package graph; retrying archive with automatic package resolution'
+            spm_args=(-clonedSourcePackagesDirPath "$SPM_SOURCE_PACKAGES")
+            xcodebuild archive -project "$PROJECT" -scheme "$SCHEME" \
+              -configuration Release -destination 'generic/platform=iOS' \
+              -archivePath "build/app-icon/${SCHEME}.xcarchive" \
+              "${spm_args[@]}" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
+              2>&1 | tee build/app-icon/native-build.log
+            archive_exit=${PIPESTATUS[0]}
+          fi
+          set -e
+          if [ "$archive_exit" -eq 0 ]; then
+            python3 "$GITHUB_WORKSPACE/.ci-workflows/scripts/spm-cache.py" finalize --clean-if-empty || true
+          else
+            python3 "$GITHUB_WORKSPACE/.ci-workflows/scripts/spm-cache.py" finalize || true
+            exit "$archive_exit"
+          fi
           APP_PATH=$(find "build/app-icon/${SCHEME}.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' -type d -print -quit)
           test -n "$APP_PATH" && test -f "$APP_PATH/Assets.car"
           find "$APP_PATH" -maxdepth 1 -type f -name 'AppIcon*.png' -print -quit | grep -q .
@@ -101,7 +144,7 @@ jobs:
       ICON_PATH: ${{ fromJSON(needs.config.outputs.config).icon_path }}
       SYNC_COMMAND: ${{ fromJSON(needs.config.outputs.config).sync_command }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Render optional icon previews
@@ -117,7 +160,7 @@ jobs:
           done
           npx -y -p icon-composer-mcp@1.1.0 icon-composer export-marketing \
             "$ICON_PATH" build/app-icon/Marketing-1024.png --size 1024 || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: app-icon-${{ github.sha }}
@@ -132,8 +175,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: app-icon-${{ github.sha }}
           path: ${{ runner.temp }}/app-icon

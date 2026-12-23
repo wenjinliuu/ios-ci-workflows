@@ -61,9 +61,9 @@ MyApp.xctestplan     测试计划（可选）
 
 - **static-checks**（`ubuntu-latest`，不耗 macOS 分钟）：仓库根或 `workdir` 里有 `.swiftlint.yml` 就跑 SwiftLint，有 `.swiftformat` 就跑 `swiftformat --lint`，问题标在 PR 的代码行上；都没有就跳过。
 - **test**（按 Xcode 版本选择 macOS 镜像）：
-  1. 按 `toolchain` 选 Xcode、生成工程（缓存 Swift Packages），启动固定的模拟器；找不到就失败并列出 runner 上有的。
-  2. `xcodebuild test`（不签名）按这次的范围跑对应的测试计划（见下面的“快线与慢线”），日志经 xcbeautify 整理，原始日志另存 `xcodebuild.log`。测试失败不会中断后面的步骤。
-  3. 安装并启动 App，校验 Bundle ID，截图 `launch.png`，导出 App 日志；除快线外，用 XcodeBuildMCP 抓无障碍 UI 树 `ui-tree.json`（AI 写测试时的“界面地图”）。
+  1. 按 `toolchain` 选 Xcode、生成工程（复用共享 Swift Packages 缓存及 `Package.resolved`），并把模拟器冷启动与 `xcodebuild build-for-testing` 并行重叠，省掉串行等开机的时间；找不到指定模拟器就失败并列出 runner 上有的。
+  2. 编完后 `xcodebuild test-without-building`（不签名）按这次的范围跑对应的测试计划（见下面的“快线与慢线”），日志经 xcbeautify 整理，原始日志另存 `xcodebuild.log`。测试失败不会中断后面的步骤。
+  3. 安装并启动 App，校验 `Assets.car` 和 Bundle ID，截图 `launch.png`，导出启动日志 `app.log`；勾选 `capture_ui_tree: true` 时再用 XcodeBuildMCP 抓无障碍 UI 树 `ui-tree.json`（AI 写测试时的“界面地图”，日常默认关闭省 1–4 分钟）。
   4. `scripts/xcresult-report.py` 读 `Test.xcresult` 写测试报告：结论、失败的测试和原因、快照不一致（附 reference / failure / difference 图）、无障碍问题、新录制的快照。写进 job summary 和 `report/report.md`、`report/report.json`。
   5. 按下表判定通过或失败。
 - **commit-snapshots**（可选）：见下面的“快照录制”。
@@ -114,6 +114,7 @@ MyApp.xctestplan     测试计划（可选）
 | 入口文件 `with:` | 默认 | 说明 |
 | --- | --- | --- |
 | `record_snapshots` | `false` | 重新录制快照（手动运行时；慢线不跑快照，勾了也没用） |
+| `capture_ui_tree` | `false` | 用 XcodeBuildMCP 抓模拟器无障碍 UI 树 `ui-tree.json`（写新 UI 测试前按需开启） |
 | `suite` | `''` | `fast` / `ui` / `full`；空则按触发方式自动选，没配两份计划时跑全部 |
 | `config` | `.ios-ci.yml` | 配置文件路径 |
 
@@ -146,7 +147,7 @@ Secrets：`AGENT_PREVIEW_PASSWORD`（必填，≥12 位）、`AGENT_PREVIEW_TUNN
 
 1. **verify**（Ubuntu）：用 `scripts/asc-verify.py` 通过 App Store Connect API 核对 Bundle ID 已注册、App 已创建；设置了 `icloud_container` 时读出 App ID 实际勾选的容器，供 `icloud-verified` 判断。`dry_run` 时跳过。
 2. **gate** + **test**：先查这个提交的测试结果：有一次成功的 `full`，或者成功的 `ui` 加上这个提交（或合并它的 PR 的最后一个提交）成功的 `fast`，就复用，跳过重复测试；查不到、没权限或结果不够，就把 Build & Test 的 `full` 现场跑一次，全部通过才进入签名。查询要入口文件给 `actions: read` 和 `pull-requests: read`。
-3. **release**（macOS）：生成工程（注入 `DEVELOPMENT_TEAM`）→ 版本号（build number 默认 `GITHUB_RUN_NUMBER`，可指定 `marketing_version`）→ 不签名 archive 并校验图标、Bundle ID、显示名 → 按 `entitlement_mode` 嵌入权限 → `-exportArchive` + API Key 自动签名（云端管理证书）并上传 → 上传 dSYM → 无论成败删除 runner 上的 API Key。
+3. **release**（macOS）：恢复共享 Swift Packages 缓存 → 生成工程（注入 `DEVELOPMENT_TEAM`）→ 版本号（build number 默认 `GITHUB_RUN_NUMBER`，可指定 `marketing_version`）→ 不签名 archive 并校验图标、Bundle ID、显示名 → 按 `entitlement_mode` 嵌入权限 → `-exportArchive` + API Key 自动签名（云端管理证书）并上传（开 `inspect_icloud` 时单次导出 `.ipa` → 本地校验权限 → `xcrun altool` 上传，不重复跑第二次导出）→ 上传 dSYM → 无论成败删除 runner 上的 API Key。
 4. **acceptance**（可选，`testflight.acceptance_issue: true`）：上传成功后开“<App> <版本> (<build>) 发版验收”Issue，内容是带勾选框的真机清单：固定项来自 `acceptance_checklist`，本次项来自 `acceptance_extra`。测试员在手机 GitHub App 里打勾、评论、配截图，AI 下次读它修问题。
 
 | 入口文件 `with:` | 默认 | 说明 |

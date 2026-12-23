@@ -27,7 +27,7 @@
   - `report/attachments/`：失败测试的附件；快照失败时有 reference / failure / difference 三张图
   - `xcodebuild.log`：完整编译测试日志；`Test.xcresult`
   - `launch.png`、`app.log`：App 启动后的截图、日志
-  - `ui-tree.json`：无障碍 UI 树；快线不抓，只有慢线和全部测试的运行里才有
+  - `ui-tree.json`：无障碍 UI 树；默认不抓，需要时手动运行 Build & Test 并勾选 `capture_ui_tree`
 
 下载不了产物时，只读 job summary 和 job 日志就够了。
 
@@ -53,7 +53,7 @@
 
 无障碍审计的写法：在审计的问题处理闭包里用 `XCTFail("Accessibility audit（页面名）：问题 — 元素")` 记录每个问题并返回 `true`，失败信息以 “Accessibility audit” 开头，CI 才能把它归为无障碍问题；写上元素的标签和位置，报告里就能直接定位。元素多的页面在慢 runner 上审计可能超时（“Audit failed to complete in time”）：先把问题收集起来、审计完成后再逐条 `XCTFail`，超时就重跑一次，这样重跑不会把同一个问题记两遍（样例见 CalenEase 的 `KeyFlowTests.auditAccessibility`）。新加一个页面或弹窗时，让某条关键流程走到它并审计。
 
-写 XCUITest 前先看最近一次慢线或全部测试报告里的 `ui-tree.json`：里面是真实界面的元素、标签和层级，按它写查询，不要猜。快线的报告里没有它，需要时手动跑一次 `ui`。
+写 XCUITest 前如果需要看真实界面的元素、标签和层级，手动运行一次 Build & Test 并勾选 `capture_ui_tree`，从产物的 `ui-tree.json` 里查，不要猜。
 
 新测试放哪一份计划：逻辑、迁移、快照测试所在的 target 同时在快线和全部计划里；UI 测试 target 只在全部计划里，由慢线跑。新建测试 target 时要把它加进对应的计划。
 

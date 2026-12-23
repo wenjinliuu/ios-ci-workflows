@@ -8,8 +8,11 @@ inputs:
     description: JSON from scripts/ios-ci-config.py
     required: true
   simulator:
-    description: Select and boot the Simulator from toolchain.simulator / toolchain.ios
+    description: Select and optionally boot the Simulator from toolchain.simulator / toolchain.ios
     default: 'false'
+  simulator_wait:
+    description: Boot and wait for the Simulator inside prepare (set false to overlap boot with compilation)
+    default: 'true'
   development_team:
     description: Passed to generate_command as DEVELOPMENT_TEAM (TestFlight only)
     default: ''
@@ -57,8 +60,8 @@ runs:
         IOS_VERSION: ${{ fromJSON(inputs.config).toolchain.ios }}
       run: python3 "$GITHUB_WORKSPACE/.ci-workflows/scripts/select-simulator.py"
     - name: Boot the Simulator
-      if: ${{ inputs.simulator == 'true' }}
+      if: ${{ inputs.simulator == 'true' && inputs.simulator_wait == 'true' }}
       shell: bash
       run: |
-        xcrun simctl boot "${{ steps.sim.outputs.udid }}"
+        xcrun simctl boot "${{ steps.sim.outputs.udid }}" || true
         xcrun simctl bootstatus "${{ steps.sim.outputs.udid }}" -b

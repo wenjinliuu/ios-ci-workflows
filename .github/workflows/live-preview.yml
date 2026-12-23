@@ -38,12 +38,12 @@ jobs:
           test -n "${{ job.workflow_repository }}" && test -n "${{ job.workflow_sha }}" || {
             echo '::error::This runner does not report job.workflow_repository / job.workflow_sha'; exit 1; }
           echo "ios-ci-workflows ${{ job.workflow_repository }}@${{ job.workflow_sha }}"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: ${{ inputs.config }}
           sparse-checkout-cone-mode: false
           persist-credentials: false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -67,6 +67,7 @@ jobs:
       SCHEME: ${{ fromJSON(needs.config.outputs.config).scheme }}
       BUNDLE_ID: ${{ fromJSON(needs.config.outputs.config).bundle_id }}
       DERIVED_DATA: ${{ github.workspace }}/.live-preview-derived-data
+      SPM_CACHE: ${{ github.workspace }}/.ios-ci-spm-cache
       OUT: build/live-preview
     steps:
       - name: Check preview settings
@@ -79,40 +80,87 @@ jobs:
           test "${#PREVIEW_PASSWORD}" -ge 12 || { echo '::error::Set AGENT_PREVIEW_PASSWORD (at least 12 characters) in this App repository'; exit 1; }
           test "$PREVIEW_MINS" -ge 1 && test "$PREVIEW_MINS" -le 20 || { echo '::error::preview_minutes must be 1-20'; exit 1; }
           uname -m | grep -q arm64
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Fetch ios-ci-workflows
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           path: .ci-workflows
           persist-credentials: false
       - name: Cache Swift packages
-        uses: actions/cache@v4
+        id: spm-cache
+        uses: actions/cache@v6
         with:
-          path: ${{ github.workspace }}/.live-preview-derived-data/SourcePackages
-          key: swift-packages-${{ runner.os }}-xcode${{ fromJSON(needs.config.outputs.config).toolchain.xcode }}-${{ hashFiles('**/Package.resolved', '**/project.yml') }}
-          restore-keys: swift-packages-${{ runner.os }}-xcode${{ fromJSON(needs.config.outputs.config).toolchain.xcode }}-
+          path: ${{ github.workspace }}/.ios-ci-spm-cache
+          key: spm-v2-${{ runner.os }}-xcode${{ fromJSON(needs.config.outputs.config).toolchain.xcode }}-${{ hashFiles('**/Package.resolved', '**/project.yml', '**/Package.swift') }}
+          restore-keys: spm-v2-${{ runner.os }}-xcode${{ fromJSON(needs.config.outputs.config).toolchain.xcode }}-
       - name: Prepare Xcode, project and Simulator
         id: prep
         uses: ./.ci-workflows/.github/actions/prepare
         with:
           config: ${{ needs.config.outputs.config }}
           simulator: 'true'
+          simulator_wait: 'false'
+      - name: Prepare Swift package cache
+        id: spm
+        env:
+          SPM_CACHE_HIT: ${{ steps.spm-cache.outputs.cache-hit }}
+          SPM_MANIFEST_HASH: ${{ hashFiles('**/Package.resolved', '**/project.yml', '**/Package.swift') }}
+        run: python3 "$GITHUB_WORKSPACE/.ci-workflows/scripts/spm-cache.py" prepare
       - name: Build, install and launch the App
+        env:
+          SIM_UDID: ${{ steps.prep.outputs.udid }}
+          SPM_SOURCE_PACKAGES: ${{ steps.spm.outputs.source_packages }}
+          SPM_OFFLINE: ${{ steps.spm.outputs.offline }}
         run: |
           set -euo pipefail
           mkdir -p "$OUT"
+          spm_args=(-clonedSourcePackagesDirPath "$SPM_SOURCE_PACKAGES")
+          if [ "$SPM_OFFLINE" = true ]; then
+            spm_args+=(-onlyUsePackageVersionsFromResolvedFile -disableAutomaticPackageResolution)
+          fi
+          (
+            xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
+            xcrun simctl bootstatus "$SIM_UDID" -b
+          ) > "$OUT/simulator-boot.log" 2>&1 &
+          SIM_BOOT_PID=$!
+
+          set +e
           xcodebuild build -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
-            -destination "platform=iOS Simulator,id=${{ steps.prep.outputs.udid }}" \
-            -derivedDataPath "$DERIVED_DATA" CODE_SIGNING_ALLOWED=NO > "$OUT/xcodebuild.log" 2>&1 || {
-            tail -80 "$OUT/xcodebuild.log"; exit 1; }
+            -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath "$DERIVED_DATA" "${spm_args[@]}" \
+            CODE_SIGNING_ALLOWED=NO > "$OUT/xcodebuild.log" 2>&1
+          build_exit=$?
+          if [ "$build_exit" -ne 0 ] && [ "$SPM_OFFLINE" = true ] \
+            && grep -Eiq 'automatic package resolution|missing package product|resolve package' "$OUT/xcodebuild.log"; then
+            echo '::notice::Offline SPM cache did not satisfy package graph; retrying build with automatic package resolution'
+            spm_args=(-clonedSourcePackagesDirPath "$SPM_SOURCE_PACKAGES")
+            xcodebuild build -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
+              -destination "platform=iOS Simulator,id=$SIM_UDID" \
+              -derivedDataPath "$DERIVED_DATA" "${spm_args[@]}" \
+              CODE_SIGNING_ALLOWED=NO > "$OUT/xcodebuild.log" 2>&1
+            build_exit=$?
+          fi
+          set -e
+          if [ "$build_exit" -eq 0 ]; then
+            python3 "$GITHUB_WORKSPACE/.ci-workflows/scripts/spm-cache.py" finalize --clean-if-empty || true
+          else
+            kill "$SIM_BOOT_PID" 2>/dev/null || true
+            python3 "$GITHUB_WORKSPACE/.ci-workflows/scripts/spm-cache.py" finalize || true
+            tail -80 "$OUT/xcodebuild.log"
+            exit "$build_exit"
+          fi
+          if ! wait "$SIM_BOOT_PID"; then
+            cat "$OUT/simulator-boot.log" || true
+            xcrun simctl bootstatus "$SIM_UDID" -b
+          fi
           APP="$DERIVED_DATA/Build/Products/Debug-iphonesimulator/${SCHEME}.app"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "$BUNDLE_ID"
-          xcrun simctl install "${{ steps.prep.outputs.udid }}" "$APP"
-          xcrun simctl launch "${{ steps.prep.outputs.udid }}" "$BUNDLE_ID"
+          xcrun simctl install "$SIM_UDID" "$APP"
+          xcrun simctl launch "$SIM_UDID" "$BUNDLE_ID"
       - name: Run authenticated browser session
         env:
           PREVIEW_PASSWORD: ${{ secrets.AGENT_PREVIEW_PASSWORD }}
@@ -230,7 +278,7 @@ jobs:
           sleep "$((PREVIEW_MINS*60))"
       - name: Upload preview logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: live-preview-${{ github.run_number }}
           path: ${{ fromJSON(needs.config.outputs.config).workdir }}/build/live-preview
